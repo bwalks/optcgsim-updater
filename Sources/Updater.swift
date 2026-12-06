@@ -84,7 +84,18 @@ final class Updater: ObservableObject {
 
     // MARK: check
 
-    func checkNow(forceReinstall: Bool = false) {
+    /// A newer build is on the site (or the sim is missing) and hasn't been installed.
+    var updateAvailable: Bool {
+        guard let latest = state.latestRemoteVersion else { return false }
+        return latest != state.installedVersion || !FileManager.default.fileExists(atPath: Paths.targetApp.path)
+    }
+
+    /// Downloads and installs the latest build. Only ever runs when you ask.
+    func installLatest() { checkNow(install: true) }
+
+    /// Checks the site. With `install: false` (background checks) it never downloads anything;
+    /// it only records and announces that an update is available.
+    func checkNow(install: Bool = false) {
         guard !isBusy, phase != .waitingForQuit else { return }
         phase = .checking
         message = "Checking optcgsim.com…"
@@ -100,15 +111,17 @@ final class Updater: ObservableObject {
                 Log.write("Check: remote \(remote.version), installed \(state.installedVersion ?? "unknown")")
 
                 let appExists = FileManager.default.fileExists(atPath: Paths.targetApp.path)
-                if state.installedVersion == nil && appExists && !forceReinstall {
+                if state.installedVersion == nil && appExists && !install {
                     // First run: assume the copy already in Applications is the current build.
                     state.installedVersion = remote.version
                     state.history.insert(VersionRecord(version: remote.version, detectedAt: Date(), status: .baseline,
                                                        error: "Already installed when the updater was first run"), at: 0)
                     finishIdle("Up to date (\(remote.version))")
-                } else if forceReinstall || !appExists || remote.version != state.installedVersion {
+                } else if install {
                     save()
                     await downloadAndInstall(remote)
+                } else if !appExists || remote.version != state.installedVersion {
+                    announceAvailable(remote.version)
                 } else {
                     finishIdle("Up to date (\(remote.version))")
                 }
@@ -123,12 +136,32 @@ final class Updater: ObservableObject {
         }
     }
 
+    private func announceAvailable(_ version: String) {
+        if !state.history.contains(where: { $0.version == version && $0.status == .available }) {
+            state.history.insert(VersionRecord(version: version, detectedAt: Date(), status: .available), at: 0)
+        }
+        if state.lastNotifiedVersion != version {
+            state.lastNotifiedVersion = version
+            notify(title: "OPTCGSim \(version) is available",
+                   body: "Open OPTCGSim Updater and click Install Update when you're ready.")
+        }
+        finishIdle("Update available: \(version)")
+    }
+
     // MARK: download + install
 
     private func downloadAndInstall(_ remote: RemoteInfo) async {
-        var rec = VersionRecord(version: remote.version, detectedAt: Date(), downloadStartedAt: Date(),
+        // Reuse the "available" row for this version if there is one, so history shows one line per version.
+        var rec: VersionRecord
+        if let i = state.history.firstIndex(where: { $0.version == remote.version && $0.status == .available }) {
+            rec = state.history[i]
+            rec.downloadStartedAt = Date(); rec.bytes = remote.size; rec.status = .downloading
+            state.history[i] = rec
+        } else {
+            rec = VersionRecord(version: remote.version, detectedAt: Date(), downloadStartedAt: Date(),
                                 bytes: remote.size, status: .downloading)
-        state.history.insert(rec, at: 0)
+            state.history.insert(rec, at: 0)
+        }
         save()
         activeVersion = remote.version
         phase = .downloading
@@ -137,7 +170,7 @@ final class Updater: ObservableObject {
 
         if Installer.isSimRunning {
             notify(title: "OPTCGSim \(remote.version) is downloading",
-                   body: "A new version of the sim was found. It will be installed after you quit OPTCGSim.")
+                   body: "It will be installed after you quit OPTCGSim.")
         }
 
         let zipURL = Paths.downloads.appendingPathComponent("\(remote.version)_Mac.zip")

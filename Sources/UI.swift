@@ -33,6 +33,10 @@ struct StatusView: View {
             stat("Last checked", d(u.state.lastCheck))
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
+                if u.updateAvailable && !u.isBusy && u.phase != .waitingForQuit {
+                    Button("Install Update (\(u.state.latestRemoteVersion ?? ""))") { u.installLatest() }
+                        .buttonStyle(.borderedProminent)
+                }
                 Button("Check now") { u.checkNow() }.disabled(u.isBusy || u.phase == .waitingForQuit)
                 Button("Open OPTCGSim") { NSWorkspace.shared.open(Paths.targetApp) }
             }
@@ -69,7 +73,7 @@ struct StatusView: View {
 
     private var icon: String {
         switch u.phase {
-        case .idle: return "checkmark.circle.fill"
+        case .idle: return u.updateAvailable ? "arrow.down.circle" : "checkmark.circle.fill"
         case .checking: return "arrow.triangle.2.circlepath"
         case .downloading: return "arrow.down.circle.fill"
         case .extracting, .installing: return "gearshape.fill"
@@ -86,7 +90,7 @@ struct StatusView: View {
             }.frame(width: 220)
             Toggle("Run at login", isOn: Binding(get: { u.launchAtLogin }, set: { u.setLaunchAtLogin($0) }))
             Spacer()
-            Button("Reinstall latest") { u.checkNow(forceReinstall: true) }
+            Button("Reinstall latest") { u.installLatest() }
                 .disabled(u.isBusy || u.phase == .waitingForQuit)
             Button("Show log") { NSWorkspace.shared.activateFileViewerSelecting([Paths.log]) }
         }

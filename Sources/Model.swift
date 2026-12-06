@@ -5,7 +5,7 @@ enum Phase: String, Codable {
 }
 
 enum RecordStatus: String, Codable {
-    case downloading, downloaded, installed, failed, baseline
+    case available, downloading, downloaded, installed, failed, baseline
 }
 
 struct VersionRecord: Codable, Identifiable {
@@ -28,6 +28,7 @@ struct PersistedState: Codable {
     var lastCheck: Date?
     var lastCheckError: String?
     var downloadURL: String?
+    var lastNotifiedVersion: String?
     var checkIntervalMinutes: Int = 60
     var history: [VersionRecord] = []
 }

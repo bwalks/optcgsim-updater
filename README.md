@@ -1,8 +1,8 @@
 # OPTCGSim Updater
 
-A small macOS menu-bar app that keeps [OPTCG Sim](https://optcgsim.com/) up to date automatically.
+A small macOS menu-bar app that tells you when a new [OPTCG Sim](https://optcgsim.com/) release is out and installs it with one click.
 
-The Mac build of the sim doesn't update itself, so every release means downloading an ~800 MB zip, running the bundled `OPEN_ME_FIRST.applescript`, and dragging the app into Applications. This app does all of that for you in the background.
+The Mac build of the sim doesn't update itself, so every release means downloading an ~800 MB zip, running the bundled `OPEN_ME_FIRST.applescript`, and dragging the app into Applications. This app watches for new releases and, when you click **Install Update**, does all of that for you.
 
 <p align="center"><img src="Icon/icon_1024.png" width="160" alt="App icon"></p>
 
@@ -10,12 +10,13 @@ The Mac build of the sim doesn't update itself, so every release means downloadi
 
 ## Features
 
-- **Background checks** – checks optcgsim.com every hour (configurable: 15 min – 6 h), on wake, and at launch. Starts automatically at login.
-- **Automatic download and install** – when a new Mac build appears it:
+- **Background checks** – checks optcgsim.com every hour (configurable: 15 min – 6 h), on wake, and at launch. Starts automatically at login. Checks never download the sim; they only tell you a new version is out.
+- **Update available notification** – you get one notification per new version, and the menu-bar icon fills in.
+- **Installs only when you ask** – click **Install Update** in the status window or the menu-bar menu. The updater then:
   1. downloads the zip,
   2. unzips it and runs the bundled `OPEN_ME_FIRST.applescript` (clears the download quarantine so macOS lets the sim run),
   3. moves your current `/Applications/OPTCGSim.app` to a backup and puts the new one in its place.
-- **Plays nice while you're in a game** – if OPTCGSim is open you get a notification that a download has started, and the install waits until you quit the sim.
+- **Plays nice while you're in a game** – if OPTCGSim is open when you start an install, you get a notification and the install waits until you quit the sim.
 - **Status window** – open it from the menu-bar icon (or by launching the app again) to see:
   - installed vs. latest version and last check time
   - live download progress
@@ -29,7 +30,7 @@ The Mac download link on optcgsim.com keeps the same URL; the file behind it is 
 
 ## Install
 
-1. Download `OPTCGSim-Updater-1.0.0.zip` from the [latest release](../../releases/latest) and unzip it.
+1. Download `OPTCGSim-Updater-1.1.0.zip` from the [latest release](../../releases/latest) and unzip it.
 2. Move **OPTCGSim Updater.app** to `/Applications`.
 3. The app isn't notarized, so clear the quarantine flag once before opening it:
    ```bash

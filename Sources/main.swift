@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static var window: NSWindow?
     private var statusItem: NSStatusItem!
     private var statusLine = NSMenuItem(title: "Idle", action: nil, keyEquivalent: "")
+    private var installItem: NSMenuItem!
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -17,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
+        installItem = item("Install Update", #selector(installUpdate), "")
+        installItem.isHidden = true
+        menu.addItem(installItem)
         menu.addItem(item("Open Status Window…", #selector(openWindow), "o"))
         menu.addItem(item("Check for Updates Now", #selector(checkNow), "r"))
         menu.addItem(item("Launch OPTCGSim", #selector(launchSim), ""))
@@ -32,7 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.refreshStatus()
                     self.statusItem.button?.image = NSImage(
                         systemSymbolName: phase == .downloading ? "arrow.down.circle.fill"
-                            : phase == .failed ? "exclamationmark.arrow.circlepath" : "arrow.down.app",
+                            : phase == .failed ? "exclamationmark.arrow.circlepath"
+                            : u.updateAvailable ? "arrow.down.app.fill" : "arrow.down.app",
                         accessibilityDescription: "OPTCGSim Updater")
                 }.store(in: &cancellables)
             u.start()
@@ -57,6 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 s += String(format: " %.0f%%", Double(u.downloadedBytes) / Double(u.totalBytes) * 100)
             }
             statusLine.title = "Installed: \(u.state.installedVersion ?? "?") — \(s)"
+            let canInstall = u.updateAvailable && !u.isBusy && u.phase != .waitingForQuit
+            installItem.isHidden = !canInstall
+            installItem.title = "Install Update (\(u.state.latestRemoteVersion ?? ""))"
         }
     }
 
@@ -65,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func openWindow() { Self.showStatusWindow() }
+    @objc func installUpdate() { MainActor.assumeIsolated { Updater.shared.installLatest() } }
     @objc func checkNow() { MainActor.assumeIsolated { Updater.shared.checkNow() } }
     @objc func launchSim() { NSWorkspace.shared.open(Paths.targetApp) }
     @objc func quit() { NSApp.terminate(nil) }
