@@ -1,0 +1,259 @@
+import Foundation
+import AppKit
+import UserNotifications
+import ServiceManagement
+
+@MainActor
+final class Updater: ObservableObject {
+    static let shared = Updater()
+
+    @Published var state: PersistedState
+    @Published var phase: Phase = .idle
+    @Published var message: String = "Idle"
+    @Published var downloadedBytes: Int64 = 0
+    @Published var totalBytes: Int64 = 0
+    @Published var activeVersion: String?
+    @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
+
+    private var timer: Timer?
+    private var pending: (appDir: URL, version: String, zip: URL, recordID: UUID)?
+
+    private init() {
+        if let d = try? Data(contentsOf: Paths.state),
+           let s = try? Self.decoder.decode(PersistedState.self, from: d) {
+            state = s
+        } else {
+            state = PersistedState()
+        }
+        // Anything left "downloading" from a previous run was interrupted.
+        for i in state.history.indices where state.history[i].status == .downloading {
+            state.history[i].status = .failed
+            state.history[i].error = "Interrupted (updater quit)"
+        }
+    }
+
+    // MARK: lifecycle
+
+    func start() {
+        UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, err in
+            Log.write("Notification permission: \(ok) \(err?.localizedDescription ?? "")")
+        }
+        if !Paths.isTestRun, !UserDefaults.standard.bool(forKey: "didFirstLaunch") {
+            UserDefaults.standard.set(true, forKey: "didFirstLaunch")
+            setLaunchAtLogin(true)
+        }
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in self.checkNow() }
+        }
+        ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.bundleIdentifier == Installer.simBundleID {
+                Task { @MainActor in self.installPendingIfPossible() }
+            }
+        }
+        reschedule()
+        checkNow()
+    }
+
+    func reschedule() {
+        timer?.invalidate()
+        let interval = TimeInterval(max(5, state.checkIntervalMinutes) * 60)
+        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
+            Task { @MainActor in self.checkNow() }
+        }
+        timer?.tolerance = 60
+    }
+
+    func setInterval(_ minutes: Int) {
+        state.checkIntervalMinutes = minutes
+        save(); reschedule()
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            Log.write("Launch at login change failed: \(error.localizedDescription)")
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    var isBusy: Bool { [.checking, .downloading, .extracting, .installing].contains(phase) }
+
+    // MARK: check
+
+    func checkNow(forceReinstall: Bool = false) {
+        guard !isBusy, phase != .waitingForQuit else { return }
+        phase = .checking
+        message = "Checking optcgsim.com…"
+        Task {
+            do {
+                let remote = try await RemoteSource.fetch(fallbackURL: state.downloadURL)
+                state.lastCheck = Date()
+                state.lastCheckError = nil
+                state.latestRemoteVersion = remote.version
+                state.downloadURL = remote.downloadURL.absoluteString
+                state.latestPatchNotesTitle = remote.patchNotesTitle
+                state.latestPatchNotesURL = remote.patchNotesURL
+                Log.write("Check: remote \(remote.version), installed \(state.installedVersion ?? "unknown")")
+
+                let appExists = FileManager.default.fileExists(atPath: Paths.targetApp.path)
+                if state.installedVersion == nil && appExists && !forceReinstall {
+                    // First run: assume the copy already in Applications is the current build.
+                    state.installedVersion = remote.version
+                    state.history.insert(VersionRecord(version: remote.version, detectedAt: Date(), status: .baseline,
+                                                       error: "Already installed when the updater was first run"), at: 0)
+                    finishIdle("Up to date (\(remote.version))")
+                } else if forceReinstall || !appExists || remote.version != state.installedVersion {
+                    save()
+                    await downloadAndInstall(remote)
+                } else {
+                    finishIdle("Up to date (\(remote.version))")
+                }
+            } catch {
+                state.lastCheck = Date()
+                state.lastCheckError = error.localizedDescription
+                Log.write("Check failed: \(error.localizedDescription)")
+                phase = .failed
+                message = "Check failed: \(error.localizedDescription)"
+                save()
+            }
+        }
+    }
+
+    // MARK: download + install
+
+    private func downloadAndInstall(_ remote: RemoteInfo) async {
+        var rec = VersionRecord(version: remote.version, detectedAt: Date(), downloadStartedAt: Date(),
+                                bytes: remote.size, status: .downloading)
+        state.history.insert(rec, at: 0)
+        save()
+        activeVersion = remote.version
+        phase = .downloading
+        message = "Downloading \(remote.version)…"
+        downloadedBytes = 0; totalBytes = remote.size
+
+        if Installer.isSimRunning {
+            notify(title: "OPTCGSim \(remote.version) is downloading",
+                   body: "A new version of the sim was found. It will be installed after you quit OPTCGSim.")
+        }
+
+        let zipURL = Paths.downloads.appendingPathComponent("\(remote.version)_Mac.zip")
+        do {
+            let dl = Downloader(destination: zipURL) { done, total in
+                Task { @MainActor in
+                    self.downloadedBytes = done
+                    if total > 0 { self.totalBytes = total }
+                }
+            }
+            _ = try await dl.download(remote.downloadURL)
+            rec.downloadFinishedAt = Date()
+            rec.status = .downloaded
+            update(rec)
+            Log.write("Downloaded \(remote.version) (\(downloadedBytes) bytes)")
+
+            phase = .extracting
+            message = "Unpacking \(remote.version) and running OPEN_ME_FIRST…"
+            let version = remote.version
+            let appDir = try await Task.detached { try Installer.extractAndPrepare(zip: zipURL, version: version) }.value
+            pending = (appDir, remote.version, zipURL, rec.id)
+            installPendingIfPossible()
+        } catch {
+            rec.status = .failed
+            rec.error = error.localizedDescription
+            update(rec)
+            Log.write("Update \(remote.version) failed: \(error.localizedDescription)")
+            Installer.cleanup(zip: zipURL, version: remote.version)
+            phase = .failed
+            message = "Update failed: \(error.localizedDescription)"
+            activeVersion = nil
+            save()
+        }
+    }
+
+    func installPendingIfPossible() {
+        guard let p = pending else { return }
+        if Installer.isSimRunning {
+            if phase != .waitingForQuit {
+                phase = .waitingForQuit
+                message = "\(p.version) is ready. It will install when you quit OPTCGSim."
+                notify(title: "OPTCGSim \(p.version) is ready",
+                       body: "Quit the sim and the update will install automatically.")
+            }
+            return
+        }
+        phase = .installing
+        message = "Installing \(p.version)…"
+        let previous = state.installedVersion
+        Task {
+            var rec = state.history.first { $0.id == p.recordID }
+            do {
+                try await Task.detached { try Installer.replaceApp(from: p.appDir, previousVersion: previous) }.value
+                state.installedVersion = p.version
+                rec?.installedAt = Date(); rec?.status = .installed; rec?.error = nil
+                if let rec { update(rec) }
+                Installer.cleanup(zip: p.zip, version: p.version)
+                pending = nil
+                activeVersion = nil
+                Log.write("Installed \(p.version)")
+                notify(title: "OPTCGSim updated to \(p.version)", body: "The new version is in your Applications folder.")
+                finishIdle("Up to date (\(p.version))")
+            } catch {
+                rec?.status = .failed; rec?.error = error.localizedDescription
+                if let rec { update(rec) }
+                pending = nil
+                activeVersion = nil
+                Installer.cleanup(zip: p.zip, version: p.version)
+                Log.write("Install failed: \(error.localizedDescription)")
+                phase = .failed
+                message = "Install failed: \(error.localizedDescription)"
+                notify(title: "OPTCGSim update failed", body: error.localizedDescription)
+                save()
+            }
+        }
+    }
+
+    // MARK: helpers
+
+    private func finishIdle(_ msg: String) {
+        phase = .idle
+        message = msg
+        save()
+    }
+
+    private func update(_ rec: VersionRecord) {
+        if let i = state.history.firstIndex(where: { $0.id == rec.id }) { state.history[i] = rec }
+        save()
+    }
+
+    func save() {
+        if state.history.count > 200 { state.history = Array(state.history.prefix(200)) }
+        if let d = try? Self.encoder.encode(state) { try? d.write(to: Paths.state, options: .atomic) }
+    }
+
+    func notify(title: String, body: String) {
+        let c = UNMutableNotificationContent()
+        c.title = title; c.body = body; c.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)) { err in
+            if let err { Log.write("Notification failed: \(err.localizedDescription)") }
+        }
+    }
+
+    static let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; e.outputFormatting = [.prettyPrinted]; return e }()
+    static let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
+}
+
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationDelegate()
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound, .list])
+    }
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                                withCompletionHandler done: @escaping () -> Void) {
+        DispatchQueue.main.async { AppDelegate.showStatusWindow() }
+        done()
+    }
+}
