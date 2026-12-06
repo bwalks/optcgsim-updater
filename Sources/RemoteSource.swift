@@ -23,7 +23,10 @@ enum RemoteError: LocalizedError {
 /// from the zip's top-level folder name (e.g. "1.45b_Mac/") using small
 /// HTTP range requests, so nothing large is downloaded just to check.
 enum RemoteSource {
-    static let siteURL = URL(string: "https://optcgsim.com/")!
+    /// `-SiteURL` overrides the site for testing.
+    static var siteURL: URL {
+        UserDefaults.standard.string(forKey: "SiteURL").flatMap(URL.init(string:)) ?? URL(string: "https://optcgsim.com/")!
+    }
     static let feedURL = URL(string: "https://optcgsim.com/feed/")!
 
     static let session: URLSession = {

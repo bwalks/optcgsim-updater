@@ -96,6 +96,7 @@ final class Updater: ObservableObject {
     /// Checks the site. With `install: false` (background checks) it never downloads anything;
     /// it only records and announces that an update is available.
     func checkNow(install: Bool = false) {
+        checkForUpdaterRelease()
         guard !isBusy, phase != .waitingForQuit else { return }
         phase = .checking
         message = "Checking optcgsim.com…"
@@ -104,6 +105,9 @@ final class Updater: ObservableObject {
                 let remote = try await RemoteSource.fetch(fallbackURL: state.downloadURL)
                 state.lastCheck = Date()
                 state.lastCheckError = nil
+                if state.failingSince != nil { Log.write("Checks working again") }
+                state.failingSince = nil
+                state.failureNotified = nil
                 state.latestRemoteVersion = remote.version
                 state.downloadURL = remote.downloadURL.absoluteString
                 state.latestPatchNotesTitle = remote.patchNotesTitle
@@ -129,6 +133,7 @@ final class Updater: ObservableObject {
                 state.lastCheck = Date()
                 state.lastCheckError = error.localizedDescription
                 Log.write("Check failed: \(error.localizedDescription)")
+                noteCheckFailure(error)
                 phase = .failed
                 message = "Check failed: \(error.localizedDescription)"
                 save()
@@ -136,7 +141,34 @@ final class Updater: ObservableObject {
         }
     }
 
+    /// Hours of failed checks in a row before you're notified (`-FailureAlertHours` overrides for testing).
+    private var failureAlertHours: Double {
+        let h = UserDefaults.standard.double(forKey: "FailureAlertHours")
+        return UserDefaults.standard.object(forKey: "FailureAlertHours") == nil ? 24 : h
+    }
+
+    private func noteCheckFailure(_ error: Error) {
+        let since = state.failingSince ?? Date()
+        state.failingSince = since
+        guard state.failureNotified != true, Date().timeIntervalSince(since) >= failureAlertHours * 3600 else { return }
+        state.failureNotified = true
+        Log.write("Checks failing since \(since); notifying")
+        notify(title: "OPTCGSim Updater can't check for updates",
+               body: "Checks have been failing since \(Self.shortDate.string(from: since)): \(error.localizedDescription). The site may have changed.")
+    }
+
+    static let shortDate: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
+
+    /// Older versions that were announced but never installed are marked Skipped once something newer shows up.
+    private func markSuperseded(except version: String) {
+        for i in state.history.indices where state.history[i].status == .available && state.history[i].version != version {
+            state.history[i].status = .skipped
+            state.history[i].error = "Superseded by \(version)"
+        }
+    }
+
     private func announceAvailable(_ version: String) {
+        markSuperseded(except: version)
         if !state.history.contains(where: { $0.version == version && $0.status == .available }) {
             state.history.insert(VersionRecord(version: version, detectedAt: Date(), status: .available), at: 0)
         }
@@ -151,6 +183,7 @@ final class Updater: ObservableObject {
     // MARK: download + install
 
     private func downloadAndInstall(_ remote: RemoteInfo) async {
+        markSuperseded(except: remote.version)
         // Reuse the "available" row for this version if there is one, so history shows one line per version.
         var rec: VersionRecord
         if let i = state.history.firstIndex(where: { $0.version == remote.version && $0.status == .available }) {
@@ -246,6 +279,56 @@ final class Updater: ObservableObject {
                 save()
             }
         }
+    }
+
+    // MARK: updater self-check
+
+    static let currentVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+
+    var updaterUpdateAvailable: Bool {
+        guard let v = state.updaterLatestVersion else { return false }
+        return Self.isNewer(v, than: Self.currentVersion)
+    }
+
+    /// At most once a day, asks GitHub for this app's latest release and notifies once per newer version.
+    func checkForUpdaterRelease(force: Bool = false) {
+        if !force, let last = state.updaterLastCheck, Date().timeIntervalSince(last) < 24 * 3600 { return }
+        state.updaterLastCheck = Date()
+        let api = UserDefaults.standard.string(forKey: "UpdaterReleasesURL")
+            ?? "https://api.github.com/repos/bwalks/optcgsim-updater/releases/latest"
+        guard let url = URL(string: api) else { return }
+        Task {
+            do {
+                var req = URLRequest(url: url)
+                req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await RemoteSource.session.data(for: req)
+                guard (resp as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tag = json["tag_name"] as? String else { return }
+                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                state.updaterLatestVersion = version
+                state.updaterReleaseURL = json["html_url"] as? String
+                Log.write("Updater release check: latest \(version), running \(Self.currentVersion)")
+                if Self.isNewer(version, than: Self.currentVersion), state.updaterNotifiedVersion != version {
+                    state.updaterNotifiedVersion = version
+                    notify(title: "OPTCGSim Updater \(version) is available",
+                           body: "You're on \(Self.currentVersion). Open the status window to get the new version.")
+                }
+                save()
+            } catch {
+                Log.write("Updater release check failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Compares dotted numeric versions ("1.10.0" > "1.9.2").
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let pa = a.split(separator: ".").map { Int($0) ?? 0 }, pb = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(pa.count, pb.count) {
+            let x = i < pa.count ? pa[i] : 0, y = i < pb.count ? pb[i] : 0
+            if x != y { return x > y }
+        }
+        return false
     }
 
     // MARK: helpers

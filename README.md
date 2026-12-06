@@ -22,6 +22,9 @@ The Mac build of the sim doesn't update itself, so every release means downloadi
   - live download progress
   - a link to the latest patch notes
   - a history of every version found, downloaded, and installed
+- **Tells you when checks break** – if checks keep failing for a day (for example, the site changed its download link), you get a notification instead of silently missing updates.
+- **Keeps itself current** – once a day it checks this repo's releases and lets you know when a newer version of the updater is out.
+- **Skipped versions** – if you never install a version and a newer one comes out, the old one is marked *Skipped* in the history.
 - **Your decks are safe** – the sim keeps decks and settings in `~/Library/Application Support/Batsu`, outside the app bundle, so replacing the app doesn't touch them.
 
 ## How it detects new versions
@@ -30,7 +33,7 @@ The Mac download link on optcgsim.com keeps the same URL; the file behind it is 
 
 ## Install
 
-1. Download `OPTCGSim-Updater-1.1.0.zip` from the [latest release](../../releases/latest) and unzip it.
+1. Download `OPTCGSim-Updater-1.2.0.zip` from the [latest release](../../releases/latest) and unzip it.
 2. Move **OPTCGSim Updater.app** to `/Applications`.
 3. The app isn't notarized, so clear the quarantine flag once before opening it:
    ```bash

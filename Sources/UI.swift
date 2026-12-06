@@ -15,6 +15,16 @@ struct StatusView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if u.updaterUpdateAvailable, let v = u.state.updaterLatestVersion {
+                HStack {
+                    Image(systemName: "sparkles")
+                    Text("OPTCGSim Updater \(v) is available (you have \(Updater.currentVersion)).")
+                    Spacer()
+                    if let l = u.state.updaterReleaseURL, let url = URL(string: l) { Link("View release", destination: url) }
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
             header
             currentActivity
             settings
@@ -64,6 +74,10 @@ struct StatusView: View {
                 } else if [.checking, .extracting, .installing].contains(u.phase) {
                     ProgressView().progressViewStyle(.linear)
                 }
+                if let since = u.state.failingSince {
+                    Text("Checks failing since \(d(since)). You'll be notified if this lasts a day.")
+                        .font(.caption).foregroundStyle(.red)
+                }
                 if let t = u.state.latestPatchNotesTitle, let l = u.state.latestPatchNotesURL, let url = URL(string: l) {
                     Link("Latest patch notes: \(t)", destination: url).font(.caption)
                 }
@@ -100,7 +114,8 @@ struct StatusView: View {
         Table(u.state.history) {
             TableColumn("Version") { Text($0.version).bold() }.width(70)
             TableColumn("Status") { r in
-                Text(r.status.rawValue.capitalized).foregroundStyle(r.status == .failed ? .red : .primary)
+                Text(r.status.rawValue.capitalized)
+                    .foregroundStyle(r.status == .failed ? .red : r.status == .skipped ? .secondary : .primary)
                     .help(r.error ?? "")
             }.width(90)
             TableColumn("Found") { Text(d($0.detectedAt)) }
