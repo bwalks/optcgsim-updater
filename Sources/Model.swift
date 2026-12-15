@@ -53,7 +53,25 @@ enum Paths {
     static var state: URL { support.appendingPathComponent("state.json") }
     static var log: URL { support.appendingPathComponent("updater.log") }
     static var downloads: URL { dir("downloads") }
-    static var staging: URL { dir("staging") }
+    /// Where downloads are unzipped. Never inside Application Support: see `stagingBase`.
+    static var staging: URL {
+        let env = ProcessInfo.processInfo.environment
+        let u = stagingBase(
+            caches: env["OPTCG_CACHES_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0],
+            temp: URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true))
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    /// The sim's OPEN_ME_FIRST script doesn't quote paths in its `chmod` step, so it fails
+    /// in any folder whose path has a space (like "Application Support"). Pick a folder without one.
+    static func stagingBase(caches: URL, temp: URL) -> URL {
+        let candidates = [caches.appendingPathComponent("OPTCGSimUpdater/staging", isDirectory: true),
+                          temp.appendingPathComponent("OPTCGSimUpdater-staging", isDirectory: true)]
+        return candidates.first { !$0.path.contains(where: \.isWhitespace) }
+            ?? URL(fileURLWithPath: "/private/tmp/OPTCGSimUpdater-staging", isDirectory: true)
+    }
     static var backups: URL { dir("backups") }
 
     /// Override with `defaults write com.local.OPTCGSimUpdater TargetAppPath /some/path/OPTCGSim.app` for testing.
@@ -80,5 +98,37 @@ enum Log {
         } else {
             try? data.write(to: Paths.log)
         }
+    }
+}
+
+/// History rules, kept separate so they can be tested: one row per version where possible.
+enum History {
+    /// Older versions that were announced but never installed become Skipped once a newer one shows up.
+    static func markSuperseded(_ h: inout [VersionRecord], by version: String) {
+        for i in h.indices where h[i].status == .available && h[i].version != version {
+            h[i].status = .skipped
+            h[i].error = "Superseded by \(version)"
+        }
+    }
+
+    /// Records that `version` is available, unless it already has a row waiting on you (Available or Failed).
+    static func markAvailable(_ h: inout [VersionRecord], version: String, now: Date = Date()) {
+        markSuperseded(&h, by: version)
+        if !h.contains(where: { $0.version == version && [.available, .failed].contains($0.status) }) {
+            h.insert(VersionRecord(version: version, detectedAt: now, status: .available), at: 0)
+        }
+    }
+
+    /// Starts an install of `version`, reusing its Available or Failed row; returns that row's index.
+    @discardableResult
+    static func beginInstall(_ h: inout [VersionRecord], version: String, bytes: Int64, now: Date = Date()) -> Int {
+        markSuperseded(&h, by: version)
+        if let i = h.firstIndex(where: { $0.version == version && [.available, .failed].contains($0.status) }) {
+            h[i].downloadStartedAt = now; h[i].downloadFinishedAt = nil
+            h[i].bytes = bytes; h[i].status = .downloading; h[i].error = nil
+            return i
+        }
+        h.insert(VersionRecord(version: version, detectedAt: now, downloadStartedAt: now, bytes: bytes, status: .downloading), at: 0)
+        return 0
     }
 }

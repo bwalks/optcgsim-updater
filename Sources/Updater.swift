@@ -160,18 +160,8 @@ final class Updater: ObservableObject {
     static let shortDate: DateFormatter = { let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; return f }()
 
     /// Older versions that were announced but never installed are marked Skipped once something newer shows up.
-    private func markSuperseded(except version: String) {
-        for i in state.history.indices where state.history[i].status == .available && state.history[i].version != version {
-            state.history[i].status = .skipped
-            state.history[i].error = "Superseded by \(version)"
-        }
-    }
-
     private func announceAvailable(_ version: String) {
-        markSuperseded(except: version)
-        if !state.history.contains(where: { $0.version == version && $0.status == .available }) {
-            state.history.insert(VersionRecord(version: version, detectedAt: Date(), status: .available), at: 0)
-        }
+        History.markAvailable(&state.history, version: version)
         if state.lastNotifiedVersion != version {
             state.lastNotifiedVersion = version
             notify(title: "OPTCGSim \(version) is available",
@@ -183,18 +173,8 @@ final class Updater: ObservableObject {
     // MARK: download + install
 
     private func downloadAndInstall(_ remote: RemoteInfo) async {
-        markSuperseded(except: remote.version)
-        // Reuse the "available" row for this version if there is one, so history shows one line per version.
-        var rec: VersionRecord
-        if let i = state.history.firstIndex(where: { $0.version == remote.version && $0.status == .available }) {
-            rec = state.history[i]
-            rec.downloadStartedAt = Date(); rec.bytes = remote.size; rec.status = .downloading
-            state.history[i] = rec
-        } else {
-            rec = VersionRecord(version: remote.version, detectedAt: Date(), downloadStartedAt: Date(),
-                                bytes: remote.size, status: .downloading)
-            state.history.insert(rec, at: 0)
-        }
+        // Reuse this version's Available or Failed row, so history shows one line per version.
+        var rec = state.history[History.beginInstall(&state.history, version: remote.version, bytes: remote.size)]
         save()
         activeVersion = remote.version
         phase = .downloading
@@ -235,6 +215,7 @@ final class Updater: ObservableObject {
             phase = .failed
             message = "Update failed: \(error.localizedDescription)"
             activeVersion = nil
+            notify(title: "OPTCGSim \(remote.version) update failed", body: error.localizedDescription)
             save()
         }
     }
